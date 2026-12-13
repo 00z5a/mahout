@@ -369,6 +369,28 @@ def test_encode_cuda_tensor(data_shape, expected_shape, expected_batch_size):
 
 @requires_qdp
 @pytest.mark.gpu
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+@pytest.mark.parametrize("length", [2, 15, 16, 4097])
+def test_encode_cuda_tensor_unaligned_view(dtype, length):
+    """A contiguous view starting at an odd element is only element-aligned."""
+    pytest.importorskip("torch")
+    from _qdp import QdpEngine
+
+    if not torch.cuda.is_available():
+        pytest.skip("GPU required for QdpEngine")
+
+    engine = QdpEngine(0)
+    data = torch.arange(1, length + 2, dtype=dtype, device="cuda:0")[1:]
+    num_qubits = max(1, (length - 1).bit_length())
+    result = torch.from_dlpack(engine.encode(data, num_qubits, "amplitude"))
+
+    expected = torch.zeros(2**num_qubits, dtype=torch.float64, device="cuda:0")
+    expected[:length] = data.double() / torch.linalg.vector_norm(data.double())
+    assert torch.allclose(result[0].real.double(), expected, atol=1e-6)
+
+
+@requires_qdp
+@pytest.mark.gpu
 def test_encode_cuda_tensor_wrong_dtype():
     """Test error when CUDA tensor has wrong dtype for amplitude (e.g. float16)."""
     pytest.importorskip("torch")

@@ -43,13 +43,20 @@ __global__ void amplitude_encode_kernel(
 
     // Vectorized Load Optimization:
     // If we are well within bounds, treat input as double2 to issue a single 128-bit load instruction.
-    // Use __ldg() to pull through the read-only cache; cudaMalloc aligns to 256 bytes so the
-    // reinterpret_cast<double2*> load is naturally aligned.
+    // Use __ldg() to pull through the read-only cache. A caller-provided pointer (e.g. a
+    // tensor view) is not necessarily aligned for double2, so fall back to scalar loads.
+    const bool input_aligned =
+        (reinterpret_cast<uintptr_t>(input) & (alignof(double2) - 1)) == 0;
     if (state_idx_base + 1 < input_len) {
-        // Reinterpret cast to load two doubles at once
-        const double2 loaded = __ldg(reinterpret_cast<const double2*>(input) + idx);
-        v1 = loaded.x;
-        v2 = loaded.y;
+        if (input_aligned) {
+            // Reinterpret cast to load two doubles at once
+            const double2 loaded = __ldg(reinterpret_cast<const double2*>(input) + idx);
+            v1 = loaded.x;
+            v2 = loaded.y;
+        } else {
+            v1 = __ldg(input + state_idx_base);
+            v2 = __ldg(input + state_idx_base + 1);
+        }
     }
     // Handle edge case: Odd input length
     else if (state_idx_base < input_len) {
@@ -81,11 +88,18 @@ __global__ void amplitude_encode_kernel_f32(
     float v1 = 0.0f;
     float v2 = 0.0f;
 
+    const bool input_aligned =
+        (reinterpret_cast<uintptr_t>(input) & (alignof(float2) - 1)) == 0;
     if (state_idx_base + 1 < input_len) {
         // Mirror the double kernel: cached vectorized load for two floats
-        const float2 loaded = __ldg(reinterpret_cast<const float2*>(input) + idx);
-        v1 = loaded.x;
-        v2 = loaded.y;
+        if (input_aligned) {
+            const float2 loaded = __ldg(reinterpret_cast<const float2*>(input) + idx);
+            v1 = loaded.x;
+            v2 = loaded.y;
+        } else {
+            v1 = __ldg(input + state_idx_base);
+            v2 = __ldg(input + state_idx_base + 1);
+        }
     } else if (state_idx_base < input_len) {
         v1 = __ldg(input + state_idx_base);
     }
@@ -484,11 +498,23 @@ __global__ void l2_norm_kernel(
     // Process two elements per iteration via double2
     size_t vec_offset = vec_idx;
     size_t offset = vec_offset * 2;
-    while (offset + 1 < input_len) {
-        const double2 v = __ldg(reinterpret_cast<const double2*>(input) + vec_offset);
-        local_sum += v.x * v.x + v.y * v.y;
-        vec_offset += stride;
-        offset = vec_offset * 2;
+    const bool input_aligned =
+        (reinterpret_cast<uintptr_t>(input) & (alignof(double2) - 1)) == 0;
+    if (input_aligned) {
+        while (offset + 1 < input_len) {
+            const double2 v = __ldg(reinterpret_cast<const double2*>(input) + vec_offset);
+            local_sum += v.x * v.x + v.y * v.y;
+            vec_offset += stride;
+            offset = vec_offset * 2;
+        }
+    } else {
+        while (offset + 1 < input_len) {
+            const double v1 = __ldg(input + offset);
+            const double v2 = __ldg(input + offset + 1);
+            local_sum += v1 * v1 + v2 * v2;
+            vec_offset += stride;
+            offset = vec_offset * 2;
+        }
     }
 
     // Handle tail element if input_len is odd
@@ -519,11 +545,23 @@ __global__ void l2_norm_kernel_f32(
     // Process two elements per iteration via float2
     size_t vec_offset = vec_idx;
     size_t offset = vec_offset * 2;
-    while (offset + 1 < input_len) {
-        const float2 v = __ldg(reinterpret_cast<const float2*>(input) + vec_offset);
-        local_sum += v.x * v.x + v.y * v.y;
-        vec_offset += stride;
-        offset = vec_offset * 2;
+    const bool input_aligned =
+        (reinterpret_cast<uintptr_t>(input) & (alignof(float2) - 1)) == 0;
+    if (input_aligned) {
+        while (offset + 1 < input_len) {
+            const float2 v = __ldg(reinterpret_cast<const float2*>(input) + vec_offset);
+            local_sum += v.x * v.x + v.y * v.y;
+            vec_offset += stride;
+            offset = vec_offset * 2;
+        }
+    } else {
+        while (offset + 1 < input_len) {
+            const float v1 = __ldg(input + offset);
+            const float v2 = __ldg(input + offset + 1);
+            local_sum += v1 * v1 + v2 * v2;
+            vec_offset += stride;
+            offset = vec_offset * 2;
+        }
     }
 
     // Handle tail element if input_len is odd
